@@ -10,7 +10,11 @@ commit workflow with local LLM-assisted Conventional Commit generation powered b
 ### 1. Multi-Root Git Changes Tree (Left Panel)
 
 - **Multi-Level Git Hierarchy**: Automatically detects and separates changes across the main project and nested Git
-  submodules.
+  submodules, keeping all repository roots visible even when containing 0 changes.
+- **Branch & Sync Indicators**: Displays each repository's active branch alongside incoming/outgoing commit arrows (`↓N`
+  when behind upstream, `↑N` when ahead of upstream).
+- **Toolbar Actions**: **Refresh Changes**, **Pull** (with live `↓N` count), **Push** (with live `↑N` count), **Rollback
+  Selected**, **Expand All**, and **Collapse All**.
 - **Hierarchical Directory Folding**: Collapses intermediate single-child folder paths for clean navigation.
 - **Color-Coded Status**:
     - Blue: Modified uncommitted files (`FileStatus.MODIFIED`)
@@ -18,19 +22,21 @@ commit workflow with local LLM-assisted Conventional Commit generation powered b
     - Gray: Deleted files (`FileStatus.DELETED`)
     - Ignored files: Filtered out according to `.gitignore`.
 - **Right-Click Context Menu**:
+    - **Pull** / **Push** (on repository/branch nodes)
     - **Show Diff** (Native IntelliJ diff viewer)
     - **Show Diff in New Tab**
-  - **Rollback Changes...**
+    - **Rollback Changes...**
     - **Add into VCS** (`git add`)
-  - **Add to .gitignore** (Appends path pattern and immediately refreshes status)
-  - **Delete** (Safely deletes unversioned files via write command action)
+    - **Add to .gitignore** (Appends path pattern and immediately refreshes status)
+    - **Delete** (Safely deletes unversioned files via write command action)
     - **Jump to Source**
     - **Copy Path**
     - **Local History** (`LocalHistory.ShowHistory`)
 - **Selective Checkboxes**: Choose exactly which files, directories, or repositories to include in generation and
   commit. Double-click any file to view its diff or open in editor.
-- **Automatic Refresh & Lifecycle Synchronization**: Subscribes to Git repository events, message bus updates, and VFS
-  changes without deprecated APIs.
+- **Visibility-Gated Refresh & Lifecycle Synchronization**: Subscribes to Git repository events and VFS/change-list
+  updates without deprecated APIs, and skips reloading while the tool window is hidden or inactive (deferring refresh
+  until the window becomes visible again).
 
 ### 2. Direct Local LLM Integration via JetBrains Koog (Right Panel)
 
@@ -55,6 +61,7 @@ Toggleable actions run before commit:
 
 - `[ ] Rearrange Code`
 - `[x] Reformat Code`
+- `[ ] Reformat XML files` (when unchecked, `.xml` files are excluded from automatic formatting)
 - `[x] Optimize Imports`
 
 ### 4. Interactive Review & Commit
@@ -67,30 +74,38 @@ Toggleable actions run before commit:
 
 ### 5. Release Report Generation & Branch-Based Releases (Release Tab)
 
-The right panel features two tabs: **Commit** (default) and **Release**:
+The right panel features three tabs: **Commit** (default), **Release**, and **User Message**:
 
 - **Clean Working Tree Validation**: Enforces that all files in the target repository root are already committed or
-  ignored (0 pending changes). If dirty, warns the user and provides a one-click button to switch to the **Commit Tab**.
-- **Single Git Root Guidelines**: Enforces selecting exactly one repository root per release report.
-- **Always-Visible Repository Roots**: All repository roots and submodules stay visible in the left tree even when
-  containing 0 changes.
+  ignored (0 pending changes). If dirty, warns the user and provides a one-click button to switch to the **Commit** tab.
+- **Single Git Root Guidelines**: Lists detected Git repositories ordered by absolute path and enforces selecting one
+  repository root per release report.
 - **Branch-Based Workflow**:
   - **Source Branch**: Select the origin branch (defaults to the active branch, e.g. `master`).
-  - **Release Branch**: Default formatted as `release/{version}` (e.g. `release/1.0.0`), auto-populated from the
-    detected version.
-- **Smart Version File & Number Extraction**:
-  - Automatically identifies candidate version files (`libs.versions.toml`, `build.gradle.kts`, `build.gradle`,
-    `gradle.properties`, `package.json`, `pom.xml`, etc.).
-  - Fast pattern parsing with local AI fallback to detect current release version strings.
+  - **Release Branch**: Select or enter the target release branch (e.g. `release`). Ships via Git plumbing
+    (`commit-tree`, `update-ref`, and optional push to `origin`) without switching branches or disturbing working files.
+- **Multi-Module Build System & Version Detection**:
+    - Automatically scans tracked project files for **Gradle** (`settings.gradle*`, `build.gradle*`, `*.versions.toml`
+      including submodules, `version`, `versionCode`, `versionName`, `packageVersion`, plus optional direct Gradle
+      query), **Amper** (`module.yaml`, `template.yaml`), **Maven** (`pom.xml`), and **npm** (`package.json`).
+    - Supports **AI-assisted multi-module version analysis** with on-demand file inspection to resolve indirect catalog
+      or
+      template references.
+    - Builds a `# RELEASE` header listing only modules whose version changed compared to previous release commits.
 - **Commit Range & Diff Modes**:
-  - **[x] Auto-detect branch diff split (merge-base)**: Compares branches by finding the fork point (`git merge-base`)
-    between the release branch and the source branch, collecting all commits in between.
+    - **[x] Auto-detect branch diff split (merge-base)**: Compares branches using `git merge-base` (or previous release
+      history) between the release branch and source branch, collecting all commits in between.
   - **Manual Mode**: Allows specifying an exact starting revision or commit hash from the source branch.
 - **Interactive Review & Confirmation**:
   - Generates and streams the release report into an editable editor area.
-  - **[ Confirm Release ]**: Creates and switches to the release branch (`release/{version}`), commits the version file
-    with the release report, and updates repository state.
+  - **[ Confirm Release ]**: Updates or creates the target release branch, optionally pushes to `origin`, and refreshes
+    repository state.
   - **[ Cancel ]**: Discards the preview and returns to parameter configuration.
+
+### 6. User-Facing Release Notes (User Message Tab)
+
+- Summarizes release branch commit notes into clean user-facing announcements using the configured local LLM.
+- Outputs **Markdown**, **HTML**, and **Plain Text** representations with one-click copy-to-clipboard actions.
 
 ---
 
@@ -123,7 +138,7 @@ llama-server \
 > - `-c 131072`: Generous 128k context window to ingest extensive code diffs.
 > - `-ctk q4_0 -ctv q4_0`: 4-bit KV cache quantization to fit 128k context comfortably within 8GB VRAM.
 > - `-ot "token_embd\\.weight=CPU"`: Keeps the embedding table in system RAM to preserve dedicated VRAM for model
-    layers.
+>   layers.
 > - `--port 11434`: Matches the plugin's default connection endpoint (`http://localhost:11434`).
 
 ---
