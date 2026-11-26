@@ -28,9 +28,12 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.tree.TreeUtil
+import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tk.mallumo.localai.git.FileItemStatus
 import tk.mallumo.localai.git.GitChangesManager
@@ -39,10 +42,8 @@ import tk.mallumo.localai.git.GitRepoGroup
 import java.awt.BorderLayout
 import java.awt.Font
 import java.awt.datatransfer.StringSelection
-import java.awt.event.KeyAdapter
-import java.awt.event.KeyEvent
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
+import java.awt.event.*
+import java.lang.Runnable
 import javax.swing.*
 import javax.swing.event.TreeModelEvent
 import javax.swing.event.TreeModelListener
@@ -56,7 +57,8 @@ class ChangesTreePanel(
     private val gitChangesManager: GitChangesManager,
     private val cs: CoroutineScope,
     private val onSelectionChanged: (List<GitFileItem>) -> Unit,
-    private val onRefreshRequested: () -> Unit = {}
+    private val onRefreshRequested: () -> Unit = {},
+    private val isWindowVisible: () -> Boolean = { true }
 ) : JPanel(BorderLayout()), DataProvider {
 
     private val LOG = Logger.getInstance(ChangesTreePanel::class.java)
@@ -67,6 +69,16 @@ class ChangesTreePanel(
         font = font.deriveFont(Font.PLAIN, 11f)
     }
     private var selectionUpdateScheduled = false
+
+    @Volatile
+    private var pendingRefresh = true
+
+    @Volatile
+    private var isGitOpRunning = false
+    private var refreshJob: Job? = null
+
+    @Volatile
+    private var currentRepoGroups: List<GitRepoGroup> = emptyList()
 
     init {
         val renderer = object : CheckboxTree.CheckboxTreeCellRenderer(true, false) {
@@ -91,6 +103,18 @@ class ChangesTreePanel(
                             textRenderer.append(" [$branch]", SimpleTextAttributes.GRAY_ATTRIBUTES)
                         } else if (userObj.name.contains("submodule")) {
                             textRenderer.append(" [submodule]", SimpleTextAttributes.GRAY_ATTRIBUTES)
+                        }
+                        if (userObj.behindCount > 0) {
+                            textRenderer.append(
+                                " ↓${userObj.behindCount}",
+                                SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, JBColor(0x1565C0, 0x64B5F6))
+                            )
+                        }
+                        if (userObj.aheadCount > 0) {
+                            textRenderer.append(
+                                " ↑${userObj.aheadCount}",
+                                SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, JBColor(0x2E7D32, 0x81C784))
+                            )
                         }
                         textRenderer.append(" (${userObj.files.size})", SimpleTextAttributes.GRAYED_ATTRIBUTES)
                     }
@@ -229,11 +253,53 @@ class ChangesTreePanel(
             }
         })
 
-        // Action Toolbar: Refresh, Rollback Selected, Expand All, Collapse All
+        // Action Toolbar: Refresh, Pull, Push, Rollback Selected, Expand All, Collapse All
         val actionGroup = DefaultActionGroup().apply {
             add(object : AnAction("Refresh Changes", "Scan git changes", AllIcons.Actions.Refresh) {
                 override fun actionPerformed(e: AnActionEvent) {
                     forceFullRefresh()
+                }
+
+                override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+            })
+            add(object : AnAction("Pull", "Pull changes from remote", AllIcons.Actions.CheckOut) {
+                override fun actionPerformed(e: AnActionEvent) {
+                    runGitSyncAction(isPull = true)
+                }
+
+                override fun update(e: AnActionEvent) {
+                    val targets = getTargetRepositories()
+                    val behind = currentRepoGroups
+                        .filter { g -> targets.any { it.root.path == g.root.path } }
+                        .sumOf { it.behindCount }
+                    e.presentation.text = if (behind > 0) "Pull (↓$behind)" else "Pull"
+                    e.presentation.description = if (behind > 0) {
+                        "Pull changes from remote ($behind commit(s) behind)"
+                    } else {
+                        "Pull changes from remote"
+                    }
+                    e.presentation.isEnabled = !isGitOpRunning && targets.isNotEmpty()
+                }
+
+                override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+            })
+            add(object : AnAction("Push", "Push commits to remote", AllIcons.Vcs.Push) {
+                override fun actionPerformed(e: AnActionEvent) {
+                    runGitSyncAction(isPull = false)
+                }
+
+                override fun update(e: AnActionEvent) {
+                    val targets = getTargetRepositories()
+                    val ahead = currentRepoGroups
+                        .filter { g -> targets.any { it.root.path == g.root.path } }
+                        .sumOf { it.aheadCount }
+                    e.presentation.text = if (ahead > 0) "Push (↑$ahead)" else "Push"
+                    e.presentation.description = if (ahead > 0) {
+                        "Push commits to remote ($ahead commit(s) ahead)"
+                    } else {
+                        "Push commits to remote"
+                    }
+                    e.presentation.isEnabled = !isGitOpRunning && targets.isNotEmpty()
                 }
 
                 override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
@@ -294,7 +360,18 @@ class ChangesTreePanel(
 
         add(headerPanel, BorderLayout.NORTH)
         add(scrollPane, BorderLayout.CENTER)
-        refreshChanges()
+
+        addHierarchyListener { e ->
+            if ((e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) {
+                onVisibilityChanged()
+            }
+        }
+
+        if (isPanelActive()) {
+            refreshChanges()
+        } else {
+            pendingRefresh = true
+        }
     }
 
     private fun scheduleSelectionChange() {
@@ -395,15 +472,83 @@ class ChangesTreePanel(
         }
     }
 
-    fun refreshChanges() {
-        onRefreshRequested()
-        ApplicationManager.getApplication().invokeLater {
-            val checkedPaths = getSelectedFiles().map { it.filePath.path }.toSet()
-            val isFirstLoad = !hasLoadedInitialSelection
-            hasLoadedInitialSelection = true
+    private fun isPanelActive(): Boolean = isShowing && isWindowVisible()
+
+    fun onVisibilityChanged() {
+        if (isPanelActive() && pendingRefresh) {
+            refreshChanges(force = false)
+        }
+    }
+
+    private fun getTargetRepositories(): List<GitRepository> {
+        val selected = getSelectedRepository()
+        if (selected != null) return listOf(selected)
+        return currentRepoGroups.map { it.repository }.ifEmpty {
+            GitRepositoryManager.getInstance(project).repositories
+        }
+    }
+
+    private fun runGitSyncAction(isPull: Boolean, explicitRepos: List<GitRepository>? = null) {
+        if (isGitOpRunning) return
+        val targets = explicitRepos ?: getTargetRepositories()
+        if (targets.isEmpty()) return
+
+        isGitOpRunning = true
+        cs.launch(Dispatchers.IO) {
+            val errors = mutableListOf<String>()
+            try {
+                for (repo in targets) {
+                    val (ok, msg) = if (isPull) {
+                        gitChangesManager.pullRepository(repo)
+                    } else {
+                        gitChangesManager.pushRepository(repo)
+                    }
+                    if (!ok) {
+                        errors.add(msg)
+                    }
+                }
+            } finally {
+                isGitOpRunning = false
+            }
+
+            forceFullRefresh()
+
+            if (errors.isNotEmpty()) {
+                val title = if (isPull) "Git Pull Failed" else "Git Push Failed"
+                val detail = errors.joinToString("\n\n")
+                ApplicationManager.getApplication().invokeLater {
+                    Messages.showErrorDialog(project, detail, title)
+                }
+            }
+        }
+    }
+
+    fun refreshChanges(force: Boolean = false) {
+        if (!force && !isPanelActive()) {
+            pendingRefresh = true
+            return
+        }
+        pendingRefresh = false
+        refreshJob?.cancel()
+        refreshJob = cs.launch(Dispatchers.IO) {
+            delay(120)
+            if (!force && !isPanelActive()) {
+                pendingRefresh = true
+                return@launch
+            }
 
             val groups = gitChangesManager.getRepoGroups()
-            rootNode.removeAllChildren()
+            currentRepoGroups = groups
+
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                onRefreshRequested()
+
+                val checkedPaths = getSelectedFiles().map { it.filePath.path }.toSet()
+                val isFirstLoad = !hasLoadedInitialSelection
+                hasLoadedInitialSelection = true
+
+                rootNode.removeAllChildren()
 
             for (group in groups) {
                 val groupNode = CheckedTreeNode(group)
@@ -459,9 +604,10 @@ class ChangesTreePanel(
                 rootNode.add(groupNode)
             }
 
-            (tree.model as? DefaultTreeModel)?.nodeStructureChanged(rootNode)
-            TreeUtil.expandAll(tree)
-            scheduleSelectionChange()
+                (tree.model as? DefaultTreeModel)?.nodeStructureChanged(rootNode)
+                TreeUtil.expandAll(tree)
+                scheduleSelectionChange()
+            }
         }
     }
 
@@ -542,10 +688,30 @@ class ChangesTreePanel(
             tree.setSelectionRow(row)
         }
 
+        val selectedPath = tree.selectionPath
+        val selectedNode = selectedPath?.lastPathComponent as? CheckedTreeNode
+        val clickedGroup = selectedNode?.userObject as? GitRepoGroup
+
         val items = getSelectedNodeItems()
-        if (items.isEmpty()) return
+        if (items.isEmpty() && clickedGroup == null) return
 
         val menu = JPopupMenu()
+
+        if (clickedGroup != null) {
+            val pullLabel = if (clickedGroup.behindCount > 0) "Pull (↓${clickedGroup.behindCount})" else "Pull"
+            val pushLabel = if (clickedGroup.aheadCount > 0) "Push (↑${clickedGroup.aheadCount})" else "Push"
+            menu.add(pullLabel).addActionListener {
+                runGitSyncAction(isPull = true, explicitRepos = listOf(clickedGroup.repository))
+            }
+            menu.add(pushLabel).addActionListener {
+                runGitSyncAction(isPull = false, explicitRepos = listOf(clickedGroup.repository))
+            }
+            if (items.isEmpty()) {
+                menu.show(tree, e.x, e.y)
+                return
+            }
+            menu.addSeparator()
+        }
 
         // 1. Show Diff
         val diffItem = menu.add("Show Diff")
@@ -755,7 +921,7 @@ class ChangesTreePanel(
 
             ApplicationManager.getApplication().invokeLater {
                 ChangeListManager.getInstance(project).invokeAfterUpdate(
-                    Runnable { refreshChanges() },
+                    Runnable { refreshChanges(force = true) },
                     InvokeAfterUpdateMode.SILENT,
                     null,
                     null
@@ -763,8 +929,8 @@ class ChangesTreePanel(
             }
 
             // Fallback: Ensure refresh after CLM debounce timer (300ms) elapses
-            kotlinx.coroutines.delay(400)
-            refreshChanges()
+            delay(400)
+            refreshChanges(force = true)
         }
     }
 

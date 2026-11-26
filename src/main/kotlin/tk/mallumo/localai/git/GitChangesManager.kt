@@ -43,7 +43,9 @@ data class GitRepoGroup(
     val root: VirtualFile,
     val name: String,
     val trackedFiles: List<GitFileItem>,
-    val unversionedFiles: List<GitFileItem>
+    val unversionedFiles: List<GitFileItem>,
+    val aheadCount: Int = 0,
+    val behindCount: Int = 0
 ) {
     val files: List<GitFileItem> get() = trackedFiles + unversionedFiles
 }
@@ -204,13 +206,17 @@ class GitChangesManager(private val project: Project) {
                 "${repoRoot.name} [submodule: ${repoRoot.path.removePrefix(project.basePath ?: "")}]"
             }
 
+            val (ahead, behind) = getAheadBehindCounts(repo)
+
             groups.add(
                 GitRepoGroup(
                     repository = repo,
                     root = repoRoot,
                     name = repoName,
                     trackedFiles = trackedInRepo,
-                    unversionedFiles = unversionedInRepo
+                    unversionedFiles = unversionedInRepo,
+                    aheadCount = ahead,
+                    behindCount = behind
                 )
             )
         }
@@ -898,5 +904,72 @@ class GitChangesManager(private val project: Project) {
 
         scan(root)
         return candidates
+    }
+
+    /**
+     * Returns (aheadCount, behindCount) relative to the current branch's tracked upstream.
+     * Must be called off the EDT.
+     */
+    fun getAheadBehindCounts(repository: GitRepository): Pair<Int, Int> {
+        val currentBranch = repository.currentBranch ?: return Pair(0, 0)
+        if (currentBranch.findTrackedBranch(repository) == null) return Pair(0, 0)
+
+        return try {
+            val handler = GitLineHandler(project, repository.root, GitCommand.REV_LIST).apply {
+                addParameters("--left-right", "--count", "@{u}...HEAD")
+            }
+            val result = Git.getInstance().runCommand(handler)
+            if (!result.success()) return Pair(0, 0)
+            val parts = result.outputAsJoinedString.trim().split(Regex("\\s+"))
+            if (parts.size >= 2) {
+                val behind = parts[0].toIntOrNull() ?: 0
+                val ahead = parts[1].toIntOrNull() ?: 0
+                Pair(ahead, behind)
+            } else {
+                Pair(0, 0)
+            }
+        } catch (e: Exception) {
+            LOG.debug("Failed to get ahead/behind for ${repository.root.name}: ${e.message}")
+            Pair(0, 0)
+        }
+    }
+
+    fun pullRepository(repository: GitRepository): Pair<Boolean, String> {
+        val branchName = repository.currentBranchName ?: "HEAD"
+        val tracked = repository.currentBranch?.findTrackedBranch(repository)
+        if (tracked == null) {
+            return Pair(false, "${repository.root.name}: branch '$branchName' has no upstream tracking branch.")
+        }
+
+        val handler = GitLineHandler(project, repository.root, GitCommand.PULL)
+        val res = Git.getInstance().runCommand(handler)
+        repository.update()
+        VcsDirtyScopeManager.getInstance(project).markEverythingDirty()
+
+        return if (res.success()) {
+            Pair(true, "${repository.root.name} ($branchName): pulled")
+        } else {
+            val err = res.errorOutputAsJoinedString.ifBlank { res.outputAsJoinedString }
+            Pair(false, "${repository.root.name} ($branchName): $err")
+        }
+    }
+
+    fun pushRepository(repository: GitRepository): Pair<Boolean, String> {
+        val branchName = repository.currentBranchName
+        val tracked = repository.currentBranch?.findTrackedBranch(repository)
+        val handler = GitLineHandler(project, repository.root, GitCommand.PUSH).apply {
+            if (tracked == null && !branchName.isNullOrBlank()) {
+                addParameters("-u", "origin", branchName)
+            }
+        }
+        val res = Git.getInstance().runCommand(handler)
+        repository.update()
+
+        return if (res.success()) {
+            Pair(true, "${repository.root.name} (${branchName ?: "HEAD"}): pushed")
+        } else {
+            val err = res.errorOutputAsJoinedString.ifBlank { res.outputAsJoinedString }
+            Pair(false, "${repository.root.name} (${branchName ?: "HEAD"}): $err")
+        }
     }
 }

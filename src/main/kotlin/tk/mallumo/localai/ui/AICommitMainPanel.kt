@@ -3,6 +3,9 @@ package tk.mallumo.localai.ui
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.components.JBTabbedPane
 import kotlinx.coroutines.CoroutineScope
@@ -14,7 +17,8 @@ import java.awt.BorderLayout
 import javax.swing.JPanel
 
 class AICommitMainPanel(
-    private val project: Project
+    private val project: Project,
+    private val toolWindow: ToolWindow? = null
 ) : JPanel(BorderLayout()), Disposable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -71,12 +75,26 @@ class AICommitMainPanel(
                 aiControlPanel.clearCaches()
                 releaseControlPanel.reloadRepositories()
                 userMessageControlPanel.reloadRepositories()
+            },
+            isWindowVisible = {
+                (toolWindow?.isVisible ?: true) && isShowing
             }
         )
 
         gitChangesManager.subscribeChanges {
             treePanel.refreshChanges()
         }
+
+        project.messageBus.connect(this).subscribe(
+            ToolWindowManagerListener.TOPIC,
+            object : ToolWindowManagerListener {
+                override fun stateChanged(toolWindowManager: ToolWindowManager) {
+                    if (toolWindow == null || toolWindow.isVisible) {
+                        treePanel.onVisibilityChanged()
+                    }
+                }
+            }
+        )
 
         // Add tabs to right panel: 1. Commit (default), 2. Release, 3. User Message
         tabbedPane.addTab("Commit", AllIcons.Actions.Commit, aiControlPanel)
