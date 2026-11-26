@@ -88,9 +88,11 @@ class ReleaseControlPanel(
     private val repoComboBox = ComboBox<GitRepository>()
     private val versionFileComboBox = ComboBox<String>()
     private val browseVersionFileBtn = JButton(AllIcons.General.OpenDisk)
+    private val versionLabel = JBLabel("Release Version:")
     private val detectedVersionField = JBTextField(10)
     private val detectVersionAiBtn = JButton("AI Extract", AllIcons.Actions.RefactoringBulb)
-    private val scanModulesBtn = JButton("AI Scan Modules", AllIcons.Actions.RefactoringBulb)
+    private val scanModulesBtn = JButton("AI Scan", AllIcons.Actions.RefactoringBulb)
+    private val askGradleBtn = JButton("Ask Gradle", AllIcons.Actions.Execute)
 
     // Branch controls
     private val sourceBranchComboBox = ComboBox<String>()
@@ -270,10 +272,13 @@ class ReleaseControlPanel(
         // Row 3: Release Version & Multi-Module Detection
         row++
         gbc.gridx = 0; gbc.gridy = row; gbc.weightx = 0.0
-        configPanel.add(JBLabel("Release Version:"), gbc)
+        configPanel.add(versionLabel, gbc)
 
         val versionRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply { isOpaque = false }
         versionRow.add(detectedVersionField)
+        askGradleBtn.toolTipText = "Directly query Gradle runtime for configured modules and evaluated versions"
+        askGradleBtn.addActionListener { queryGradleDirectly() }
+        versionRow.add(askGradleBtn)
         scanModulesBtn.toolTipText = "Scan build tree, catalogs (libs.versions.toml), and Amper templates using AI"
         scanModulesBtn.addActionListener { scanModulesViaAi() }
         versionRow.add(scanModulesBtn)
@@ -405,7 +410,7 @@ class ReleaseControlPanel(
     }
 
     fun reloadRepositories() {
-        val repos = GitRepositoryManager.getInstance(project).repositories
+        val repos = GitRepositoryManager.getInstance(project).repositories.sortedBy { it.root.path }
         repoComboBox.model = DefaultComboBoxModel(repos.toTypedArray())
         if (repos.isNotEmpty()) {
             repoComboBox.selectedIndex = 0
@@ -492,19 +497,59 @@ class ReleaseControlPanel(
 
     private fun renderModulesPanel(modules: List<DetectedModule>, system: BuildSystemType) {
         modulesPanel.removeAll()
+        askGradleBtn.isVisible = (system == BuildSystemType.GRADLE)
+
         if (modules.isEmpty()) {
+            versionLabel.text = "Release Version:"
+            detectedVersionField.isVisible = true
             modulesSummaryLabel.text = "Build System: ${system.displayName} (Single project / no submodules)"
+        } else if (modules.size == 1) {
+            versionLabel.text = "Release Version:"
+            detectedVersionField.isVisible = true
+            if (detectedVersionField.text.isBlank() && !modules[0].version.isNullOrBlank()) {
+                detectedVersionField.text = modules[0].version
+            }
+            modulesSummaryLabel.text = "Build System: ${system.displayName} | Single module"
         } else {
+            // Multi-module project: each module has its own release version
+            versionLabel.text = "Modules & Versions:"
+            detectedVersionField.isVisible = false
+
             val changedCount = modules.count { it.isChangedInReleaseRange }
             val modifiedText = if (changedCount > 0) " ($changedCount modified in this release)" else ""
-            modulesSummaryLabel.text = "Build System: ${system.displayName} | ${modules.size} module(s)$modifiedText"
+            modulesSummaryLabel.text = "Build System: ${system.displayName} | ${modules.size} modules$modifiedText"
 
             for (mod in modules) {
                 val row = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply { isOpaque = false }
                 val nameLabel = JBLabel("${mod.name}:").apply { font = font.deriveFont(Font.BOLD, 11f) }
-                val verLabel = JBLabel(mod.version ?: "unspecified").apply { font = font.deriveFont(Font.PLAIN, 11f) }
+                val verField = JBTextField(mod.version ?: "", 8).apply {
+                    font = font.deriveFont(Font.PLAIN, 11f)
+                    document.addDocumentListener(object : javax.swing.event.DocumentListener {
+                        fun update() {
+                            val newVer = text.trim()
+                            val idx = currentDetectedModules.indexOfFirst { it.name == mod.name }
+                            if (idx >= 0) {
+                                val current = currentDetectedModules.toMutableList()
+                                current[idx] = current[idx].copy(version = newVer.ifBlank { null })
+                                currentDetectedModules = current
+                            }
+                        }
+
+                        override fun insertUpdate(e: javax.swing.event.DocumentEvent?) {
+                            update()
+                        }
+
+                        override fun removeUpdate(e: javax.swing.event.DocumentEvent?) {
+                            update()
+                        }
+
+                        override fun changedUpdate(e: javax.swing.event.DocumentEvent?) {
+                            update()
+                        }
+                    })
+                }
                 row.add(nameLabel)
-                row.add(verLabel)
+                row.add(verField)
                 if (mod.versionReference != null) {
                     val refLabel = JBLabel("(${mod.versionReference})").apply {
                         font = font.deriveFont(Font.ITALIC, 10f)
@@ -524,6 +569,37 @@ class ReleaseControlPanel(
         }
         modulesPanel.revalidate()
         modulesPanel.repaint()
+    }
+
+    private fun queryGradleDirectly() {
+        val repo = selectedRepository ?: return
+        askGradleBtn.isEnabled = false
+        formStatusLabel.text = "Querying Gradle CLI for runtime module versions..."
+        formStatusLabel.foreground = JBColor.BLUE
+
+        cs.launch(Dispatchers.IO) {
+            val queried = BuildSystemDetector.queryGradleViaCli(repo)
+            ApplicationManager.getApplication().invokeLater {
+                askGradleBtn.isEnabled = true
+                if (queried != null && queried.isNotEmpty()) {
+                    val merged = queried.map { qMod ->
+                        val existing = currentDetectedModules.find { it.name == qMod.name }
+                        if (existing != null) {
+                            qMod.copy(isChangedInReleaseRange = existing.isChangedInReleaseRange)
+                        } else {
+                            qMod
+                        }
+                    }
+                    currentDetectedModules = merged
+                    renderModulesPanel(merged, BuildSystemType.GRADLE)
+                    formStatusLabel.text = "Updated ${merged.size} modules directly from Gradle runtime."
+                    formStatusLabel.foreground = JBColor(0x2E7D32, 0x81C784)
+                } else {
+                    formStatusLabel.text = "Gradle query returned no modules (check gradlew execution)."
+                    formStatusLabel.foreground = JBColor.GRAY
+                }
+            }
+        }
     }
 
     private fun scanModulesViaAi() {
@@ -685,6 +761,16 @@ class ReleaseControlPanel(
                     }
                 } else ""
 
+                // Fetch previous module release versions from release branch history
+                val previousReleaseVersions = if (currentDetectedModules.size > 1) {
+                    gitChangesManager.getPreviousReleaseModuleVersions(repo, releaseBranch)
+                } else emptyMap()
+
+                // Build formatted # RELEASE header block (only modules with new/changed versions)
+                val releaseHeader = if (currentDetectedModules.size > 1) {
+                    BuildSystemDetector.buildReleaseHeaderBlock(currentDetectedModules, previousReleaseVersions)
+                } else ""
+
                 ApplicationManager.getApplication().invokeLater {
                     streamProgressLabel.text = "Streaming release report from AI..."
                 }
@@ -694,6 +780,7 @@ class ReleaseControlPanel(
                     version = version,
                     commitLogs = commitLogs,
                     moduleInfo = moduleInfo,
+                    customHeader = releaseHeader.ifBlank { null },
                     onToken = { token ->
                         ApplicationManager.getApplication().invokeLater {
                             consoleStreamer.appendToken(token)
@@ -788,8 +875,17 @@ class ReleaseControlPanel(
         val report = previewEditor.text.trim()
         val pushToRemote = pushToRemoteBox.isSelected
 
-        val commitTitle =
-            if (version.isNotBlank()) "chore(release): prepare release v$version" else "chore(release): release report"
+        val modifiedWithVer =
+            currentDetectedModules.filter { it.isChangedInReleaseRange && !it.version.isNullOrBlank() }
+        val allWithVer = currentDetectedModules.filter { !it.version.isNullOrBlank() }
+
+        val commitTitle = when {
+            modifiedWithVer.size == 1 -> "chore(release): prepare release ${modifiedWithVer[0].name} v${modifiedWithVer[0].version}"
+            modifiedWithVer.isNotEmpty() -> "chore(release): prepare release (${modifiedWithVer.joinToString(", ") { "${it.name} v${it.version}" }})"
+            allWithVer.size == 1 -> "chore(release): prepare release ${allWithVer[0].name} v${allWithVer[0].version}"
+            version.isNotBlank() -> "chore(release): prepare release v$version"
+            else -> "chore(release): release report"
+        }
         val fullCommitMessage = "$commitTitle\n\n$report"
 
         val targetExists = gitChangesManager.branchOrTagExists(repo, releaseBranch)

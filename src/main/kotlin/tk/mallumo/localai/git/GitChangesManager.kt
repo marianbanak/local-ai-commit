@@ -124,9 +124,8 @@ class GitChangesManager(private val project: Project) {
                     .maxByOrNull { it.root.path.length }
             }
 
-            // Normal file: check GitRepositoryManager
+            // Normal file: check GitRepositoryManager (use quick non-blocking lookup to avoid EDT assertions)
             val fromManager = repoManager.getRepositoryForFileQuick(filePath)
-                ?: repoManager.getRepositoryForFile(filePath)
             if (fromManager != null && fromManager.root.path != filePath.path) {
                 return fromManager
             }
@@ -422,12 +421,13 @@ class GitChangesManager(private val project: Project) {
         val allChanges = changeListManager.allChanges
         val unversionedFiles = changeListManager.unversionedFilesPaths
         val repoManager = GitRepositoryManager.getInstance(project)
+        val repoPrefix = "${repository.root.path}/"
 
         val hasChanges = allChanges.any { change ->
             val fp = change.afterRevision?.file ?: change.beforeRevision?.file
             if (fp != null) {
-                val r = repoManager.getRepositoryForFileQuick(fp) ?: repoManager.getRepositoryForFile(fp)
-                r == repository || fp.path.startsWith("${repository.root.path}/")
+                val r = repoManager.getRepositoryForFileQuick(fp)
+                if (r != null) r == repository else fp.path.startsWith(repoPrefix)
             } else false
         }
         if (hasChanges) return false
@@ -435,8 +435,8 @@ class GitChangesManager(private val project: Project) {
         val hasUnversioned = unversionedFiles.any { fp ->
             if (changeListManager.isIgnoredFile(fp)) false
             else {
-                val r = repoManager.getRepositoryForFileQuick(fp) ?: repoManager.getRepositoryForFile(fp)
-                r == repository || fp.path.startsWith("${repository.root.path}/")
+                val r = repoManager.getRepositoryForFileQuick(fp)
+                if (r != null) r == repository else fp.path.startsWith(repoPrefix)
             }
         }
         return !hasUnversioned
@@ -541,6 +541,66 @@ class GitChangesManager(private val project: Project) {
             if (!base.isNullOrBlank()) return true
         }
         return findReleaseCommitTimestamp(repository) != null
+    }
+
+    /**
+     * Inspects git log of the release branch from newest to oldest commits to extract
+     * the most recent released versions for each module defined in # RELEASE or RELEASE blocks.
+     */
+    fun getPreviousReleaseModuleVersions(
+        repository: GitRepository,
+        releaseBranch: String
+    ): Map<String, String> {
+        val cleanBranch = releaseBranch.trim()
+        val targetRef = when {
+            branchOrTagExists(repository, cleanBranch) -> cleanBranch
+            branchOrTagExists(repository, "origin/$cleanBranch") -> "origin/$cleanBranch"
+            branchOrTagExists(repository, "release") -> "release"
+            branchOrTagExists(repository, "origin/release") -> "origin/release"
+            else -> return emptyMap()
+        }
+
+        val handler = GitLineHandler(project, repository.root, GitCommand.LOG).apply {
+            addParameters("-n", "50", "--pretty=format:===COMMIT===%n%B", targetRef)
+        }
+        val result = Git.getInstance().runCommand(handler)
+        if (!result.success()) return emptyMap()
+
+        val output = result.outputAsJoinedString
+        val commits = output.split("===COMMIT===")
+        val prevVersions = mutableMapOf<String, String>()
+        val linePattern =
+            java.util.regex.Pattern.compile("""(?m)^\s*([a-zA-Z0-9_\-]+)\s*(?::|=)\s*["']?v?([a-zA-Z0-9.\-_+]+)["']?""")
+
+        for (commit in commits) {
+            val trimmedCommit = commit.trim()
+            if (trimmedCommit.isEmpty()) continue
+
+            var inReleaseBlock = false
+            for (line in trimmedCommit.lineSequence()) {
+                val trimmedLine = line.trim()
+                if (trimmedLine.matches(Regex("""^#?\s*RELEASE.*""", RegexOption.IGNORE_CASE))) {
+                    inReleaseBlock = true
+                    continue
+                }
+                if (inReleaseBlock) {
+                    if (trimmedLine.startsWith("#") || trimmedLine.startsWith("==")) {
+                        inReleaseBlock = false
+                        continue
+                    }
+                    val m = linePattern.matcher(trimmedLine)
+                    if (m.find()) {
+                        val key = m.group(1).trim()
+                        val ver = m.group(2).trim().trim('"', '\'')
+                        val norm = key.filter { it.isLetterOrDigit() }.lowercase()
+                        if (norm.isNotBlank() && norm !in prevVersions) {
+                            prevVersions[norm] = ver
+                        }
+                    }
+                }
+            }
+        }
+        return prevVersions
     }
 
     fun getMergeBase(repository: GitRepository, branch1: String, branch2: String): String? {

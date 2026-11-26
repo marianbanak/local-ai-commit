@@ -23,11 +23,11 @@ Analyze the repository project tree, build systems, and configuration files to d
 Your tasks:
 1. Understand includes, version catalogs (libs.versions.toml), templates (e.g., Amper apply: template.yaml), and properties.
 2. Determine the unified primary release version for the project if one exists.
-3. For each module, identify its exact release version and the source file where it is defined or referenced.
+3. For each module, identify its exact release version and the source file where it is defined or referenced. When a top-level `version` property is absent, inspect platform or packaging version fields (e.g., `versionCode`, `versionName`, `packageVersion`, `appVersion`) and resolve any indirect references through version catalogs, properties, or templates (ignoring type-conversion suffixes such as `.get().toInt()`).
 4. If you require additional file contents to resolve a version reference, you may request it by outputting on its own line:
 [READ_FILE: relative/path/to/file]
 
-When your analysis is complete, summarize your findings in clean markdown format:
+When your analysis is complete, summarize your findings in clean markdown format (no bolding on module names):
 Primary Version: <version or NONE>
 Modules:
 - <module-name>: <version> (from <source-file>)"""
@@ -91,12 +91,10 @@ Modules:
                 onToken("\n▶ [AI Tool: Reading requested file '$requestedPath']\n")
 
                 val additionalContent = readFile(root, requestedPath)
-                if (additionalContent != null) {
-                    currentUserPrompt =
-                        "Content of '$requestedPath':\n$additionalContent\n\nPlease continue your version analysis."
+                currentUserPrompt += if (additionalContent != null) {
+                    "\n\n=== REQUESTED FILE: $requestedPath ===\n$additionalContent\n\nPlease continue your version analysis and output the final summary."
                 } else {
-                    currentUserPrompt =
-                        "File '$requestedPath' could not be found or read. Please proceed with the available information."
+                    "\n\n=== REQUESTED FILE: $requestedPath ===\nFile could not be found or read. Please proceed with the available information and output the final summary."
                 }
             } else {
                 break
@@ -170,9 +168,10 @@ Modules:
         aiOutput: String
     ): List<DetectedModule> {
         return initialModules.map { mod ->
-            // Look for "- <name>: <version>" or "- :<name>: <version>"
+            // Look for "- <name>: <version>" or "- **:<name>**: v<version>"
             val escapedName = Pattern.quote(mod.name.removePrefix(":"))
-            val regex = """(?im)^\s*-\s*:?${escapedName}\s*:\s*[`"']?([a-zA-Z0-9.\-_+]+)[`"']?""".toRegex()
+            val regex =
+                """(?im)^\s*-\s*(?:\*\*|__)?`?:?${escapedName}`?(?:\*\*|__)?\s*:\s*(?:\*\*|__)?[`"']?(?:v(?=\d))?([a-zA-Z0-9.\-_+]+)[`"']?(?:\*\*|__)?""".toRegex()
             val match = regex.find(aiOutput)
             if (match != null) {
                 val foundVer = match.groupValues[1].trim()
