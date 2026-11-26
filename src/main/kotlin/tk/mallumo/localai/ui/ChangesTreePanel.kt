@@ -5,7 +5,6 @@ import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.*
-import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.Logger
@@ -774,7 +773,7 @@ class ChangesTreePanel(
         localHistoryItem.addActionListener {
             val action = ActionManager.getInstance().getAction("LocalHistory.ShowHistory")
             if (action != null) {
-                ActionUtil.invokeAction(action, tree, ActionPlaces.POPUP, null, null)
+                ActionManager.getInstance().tryToExecute(action, null, tree, ActionPlaces.POPUP, true)
             }
         }
 

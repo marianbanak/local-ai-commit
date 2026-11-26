@@ -461,15 +461,7 @@ class GitChangesManager(private val project: Project) {
                 it.nameForRemoteOperations.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
             }) return true
 
-        // 2. Fast in-memory tag check
-        try {
-            if (repository.tagHolder.getTag(clean) != null || repository.tagHolder.getTag("v$clean") != null) {
-                return true
-            }
-        } catch (_: Throwable) {
-        }
-
-        // 3. Fast direct filesystem check (.git refs)
+        // 2. Fast direct filesystem check (.git refs)
         try {
             val gitDir = File(repository.root.path, ".git")
             if (File(gitDir, "refs/heads/$clean").exists()) return true
