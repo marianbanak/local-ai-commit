@@ -8,7 +8,7 @@ import com.intellij.ui.content.ContentFactory
 
 class AICommitToolWindowFactory : ToolWindowFactory {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        val panel = AICommitMainPanel(project)
+        val panel = AICommitMainPanel(project, toolWindow)
         val content = ContentFactory.getInstance().createContent(panel, "", false)
         toolWindow.contentManager.addContent(content)
         Disposer.register(toolWindow.disposable, panel)

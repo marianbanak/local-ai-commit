@@ -16,14 +16,17 @@ repositories {
     }
 }
 
-configurations.runtimeClasspath {
-    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
-    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core-jvm")
-    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-swing")
-    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-jdk8")
-    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-jdk9")
-    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-slf4j")
-    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-reactive")
+configurations {
+    implementation {
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core-jvm")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-swing")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-jdk8")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-jdk9")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-slf4j")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-reactive")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-bom")
+    }
 }
 
 dependencies {
@@ -35,8 +38,6 @@ dependencies {
 
     implementation("ai.koog:koog-agents:1.3.0")
     implementation("ai.koog:koog-agents-additions:1.3.0-beta")
-    compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
-    compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.0")
 
     testImplementation(kotlin("test"))
 }

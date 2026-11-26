@@ -6,3 +6,4 @@ out/
 local.properties
 .intellijPlatform/
 /.kotlin/errors/
+/.kotlin/sessions/

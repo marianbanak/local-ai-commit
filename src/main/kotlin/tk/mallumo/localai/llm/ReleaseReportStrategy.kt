@@ -19,9 +19,16 @@ Use clean Markdown formatting. Do not wrap the output in markdown code blocks. D
         version: String,
         commitLogs: String,
         moduleInfo: String = "",
+        customHeader: String? = null,
         onToken: suspend (String) -> Unit
     ): Pair<String, Boolean> {
-        val titleHeader = if (version.isNotBlank()) "# RELEASE v$version\n\n\n" else "# RELEASE\n\n\n"
+        val titleHeader = if (!customHeader.isNullOrBlank()) {
+            "$customHeader\n\n"
+        } else if (version.isNotBlank()) {
+            "# RELEASE v$version\n\n"
+        } else {
+            "# RELEASE\n\n"
+        }
         onToken(titleHeader)
 
         val serverUrl = settingsService.state.serverUrl
@@ -54,8 +61,7 @@ Use clean Markdown formatting. Do not wrap the output in markdown code blocks. D
         onToken(footer)
 
         val cleanBody = KoogLlmClient.sanitizeOutput(rawResult)
-            .removePrefix("# RELEASE")
-            .removePrefix("# RELEASE v$version")
+            .replace(Regex("""(?m)^#\s*RELEASE[^\r\n]*\r?\n*"""), "")
             .trimStart('\r', '\n')
         val finalReport =
             titleHeader + cleanBody + (if (loopDetected) "\n\n... [Repetition loop detected and halted] ...\n" else "") + footer

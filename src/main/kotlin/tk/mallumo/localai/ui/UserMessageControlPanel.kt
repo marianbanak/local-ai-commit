@@ -299,7 +299,7 @@ class UserMessageControlPanel(
     }
 
     fun reloadRepositories() {
-        val repos = GitRepositoryManager.getInstance(project).repositories
+        val repos = GitRepositoryManager.getInstance(project).repositories.sortedBy { it.root.path }
         repoComboBox.model = DefaultComboBoxModel(repos.toTypedArray())
         if (repos.isNotEmpty()) {
             repoComboBox.selectedIndex = 0
