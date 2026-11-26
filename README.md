@@ -143,6 +143,22 @@ llama-server \
 
 ---
 
+## Getting Started
+
+1. **Start your local LLM server** (e.g., Ollama, LM Studio, vLLM, or `llama-server`) listening on an OpenAI-compatible
+   HTTP endpoint (defaults to `http://localhost:11434`).
+2. **Open the AI Commit tool window**
+   (<img src="src/main/resources/icons/aiCommit.svg" width="16" height="16" alt="AI Commit Icon" valign="middle"/>)
+   docked on the bottom bar of IntelliJ IDEA.
+3. **Verify your LLM settings** in the right panel (`Server URL` and `Model`) if you use a custom port or model name.
+4. **Select files and generate**: Check the files or repositories you want to commit in the left changes tree, toggle
+   pre-commit formatting options (`Reformat Code`, `Reformat XML files`, `Optimize Imports`, `Rearrange Code`), and
+   generate a streamed commit message to review and commit.
+5. **Create releases & user notes (optional)**: Use the **Release** tab to detect module versions and ship release notes
+   via `commit-tree`, and the **User Message** tab to convert release notes into user-facing announcements.
+
+---
+
 ## Installation & Building
 
 ### Build Plugin Package

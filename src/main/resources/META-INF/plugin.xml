@@ -19,6 +19,14 @@
       <li><b>Branch-Based Releases &amp; Multi-Module Version Detection</b>: Automated release report generation with Gradle (including version catalogs and <code>versionCode</code>), Amper, Maven, npm, and AI-assisted version detection, shipped cleanly via Git <code>commit-tree</code> without switching branches.</li>
       <li><b>User Message Tab</b>: Converts release notes into user-facing summaries in Markdown, HTML, and plain text formats.</li>
     </ul>
+    <h3>Getting Started</h3>
+    <ol>
+      <li><b>Start a local LLM server</b> (e.g., Ollama, LM Studio, or <code>llama-server</code>) exposing an OpenAI-compatible endpoint (defaults to <code>http://localhost:11434</code>).</li>
+      <li><b>Open the AI Commit tool window</b> from the bottom tool window bar after installing and restarting the IDE.</li>
+      <li><b>Configure your endpoint &amp; model</b> in the right panel (<b>Server URL</b> and <b>Model</b>) if using a non-default port or model.</li>
+      <li><b>Select files &amp; generate</b>: Check the modified or untracked files in the left Git tree, toggle pre-commit formatting options, and click <b>Generate Commit Message</b> to stream, review, and commit.</li>
+      <li><b>Ship releases (optional)</b>: Switch to the <b>Release</b> tab to detect module versions, generate release notes, and update your release branch without switching working trees.</li>
+    </ol>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
